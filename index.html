@@ -329,13 +329,13 @@ function loadPoseModel() {
 }
 
 function setPoseModel(tracker, name = '') {
+  const previous = poseModel;
+  poseModel = tracker ? Promise.resolve(tracker) : null;
+  customModelName = name;
   Object.values(slots).forEach(slot => {
     slot.cancelAnalysis();
     slot.resetTracking();
   });
-  const previous = poseModel;
-  poseModel = tracker ? Promise.resolve(tracker) : null;
-  customModelName = name;
   previous?.then(({model}) => model.close(), () => {}).catch(() => {});
   get('model-reset').disabled = !name;
   get('model-status').textContent = name ? 'Active model: ' + name : 'Default model selected.';
@@ -390,6 +390,7 @@ function addPoseTracking(card, video) {
   let generation = 0;
   let lastRun = -Infinity;
   let lastTime = -1;
+  let enabled = true;
   function setStatus(message) {
     if (status.textContent !== message) status.textContent = message;
   }
@@ -458,12 +459,8 @@ function addPoseTracking(card, video) {
       setStatus('Body tracking stopped on this clip. You can still review the video and mark pitching events.');
     }
   }
-  button.onclick = async () => {
-    if (tracker) {
-      stop();
-      setStatus('Body tracking is off.');
-      return;
-    }
+  async function start() {
+    if (disposed || !enabled || tracker || button.disabled) return;
     button.disabled = true;
     const current = ++generation;
     setStatus('Loading body tracking model…');
@@ -477,21 +474,36 @@ function addPoseTracking(card, video) {
       button.setAttribute('aria-pressed','true');
       setStatus('Play or seek in this clip to see the tracked body positions.');
       tick();
-    } catch {
-      if (!disposed && current === generation) setStatus('The tracking model could not load. Check your connection or try another browser. Manual review is still available.');
+    } catch (error) {
+      if (!disposed && current === generation) setStatus('Tracking could not start. ' + error.message + ' Select Track body motion to retry.');
     } finally {
       if (current === generation) button.disabled = false;
     }
+  }
+  button.onclick = () => {
+    if (tracker || button.disabled) {
+      enabled = false;
+      stop();
+      setStatus('Body tracking is off.');
+      return;
+    }
+    enabled = true;
+    void start();
   };
+  video.addEventListener('loadeddata',start);
+  video.addEventListener('play',start);
   const observer = new ResizeObserver(() => { lastTime = -1; });
   observer.observe(video);
   return {
     resetTracking() {
       stop();
-      setStatus('Model selection changed. Select Track body motion to use it on this clip.');
+      if (enabled) void start();
+      else setStatus('Model selection changed. Select Track body motion to enable tracking.');
     },
     disposeTracking() {
       disposed = true;
+      video.removeEventListener('loadeddata',start);
+      video.removeEventListener('play',start);
       observer.disconnect();
       stop();
     }
